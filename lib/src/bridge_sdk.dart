@@ -15,7 +15,7 @@ import 'services/launch_service.dart';
 import 'types/errors.dart';
 import 'types/types.dart';
 
-const String _sdkVersion = '2.1.5';
+const String _sdkVersion = '2.1.6';
 
 /// Capture blob: URLs and route ZIP / `download` attr clicks to Flutter.
 /// Handles programmatic `a.click()` used by "Download all documents".
@@ -1064,21 +1064,33 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
     });
   }
 
-  Future<void> _handleBack() async {
+  /// System / AppBar back: funding popup → Bridge history → leave host route.
+  ///
+  /// Returns `true` when this call popped the enclosing route (host should not
+  /// also pop). Returns `false` when back was consumed inside Bridge.
+  @override
+  Future<bool> handleBack() => _handleBack();
+
+  Future<bool> _handleBack() async {
+    // 1. Funding / document overlay — back inside it, else close it.
     if (_showOverlay) {
       if (_popupController != null && await _popupController!.canGoBack()) {
         await _popupController!.goBack();
       } else {
         _closeOverlay();
       }
-      return;
+      return false;
     }
+    // 2. Back one page inside the main Bridge WebView.
     if (_mainController != null && await _mainController!.canGoBack()) {
       await _mainController!.goBack();
-      return;
+      return false;
     }
-    if (!mounted) return;
-    Navigator.of(context).maybePop();
+    // 3. Nothing left — leave this screen. Use pop() (not maybePop): PopScope
+    //    has canPop: false so maybePop would never dismiss the host route.
+    if (!mounted) return false;
+    Navigator.of(context).pop();
+    return true;
   }
 
   @override

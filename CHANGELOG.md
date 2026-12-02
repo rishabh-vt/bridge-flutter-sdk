@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.6
+
+- Back button: funding popup → Bridge history → leave host screen (`Navigator.pop` when nothing left; `PopScope.canPop: false` made `maybePop` a no-op before).
+- Expose `BridgeSdkController.handleBack()` for AppBar / custom back wiring.
+
 ## 2.1.5
 
 - `returnUrl` is dynamic: hosts may pass a custom scheme or any HTTPS URL (still intercept + `onReturn`; plain `http` rejected).
