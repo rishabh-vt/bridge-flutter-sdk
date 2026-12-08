@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.7
+
+- iOS back: dynamic `PopScope.canPop` so Cupertino swipe can leave when Bridge history is empty; left-edge drag runs `handleBack` while an overlay/history exists (Cupertino swipe is disabled when `canPop` is false).
+- Disable WKWebView `allowsBackForwardNavigationGestures` so back is owned by the SDK path on both platforms.
+
 ## 2.1.6
 
 - Back button: funding popup → Bridge history → leave host screen (`Navigator.pop` when nothing left; `PopScope.canPop: false` made `maybePop` a no-op before).

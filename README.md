@@ -31,7 +31,7 @@ Or in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  bridge_flutter_sdk: ^2.1.6
+  bridge_flutter_sdk: ^2.1.7
 ```
 
 ```dart
@@ -166,7 +166,7 @@ BridgeSdk(
 - `<input type="file">` via InAppWebView
 - Strip `; wv` from Android user-agent (bank pages)
 - Third-party cookies enabled; WebView scrollbars hidden
-- **Back (system / AppBar):** funding popup → one Bridge page → leave host screen (`PopScope` inside SDK; or `controller.handleBack()`)
+- **Back (Android system / iOS swipe / AppBar):** funding popup → one Bridge page → leave host screen (`PopScope` + iOS edge gesture; or `controller.handleBack()`)
 - `mailto:` / `tel:` → default system apps (`LaunchMode.externalApplication`)
 
 ---

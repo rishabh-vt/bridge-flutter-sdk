@@ -15,7 +15,7 @@ import 'services/launch_service.dart';
 import 'types/errors.dart';
 import 'types/types.dart';
 
-const String _sdkVersion = '2.1.6';
+const String _sdkVersion = '2.1.7';
 
 /// Capture blob: URLs and route ZIP / `download` attr clicks to Flutter.
 /// Handles programmatic `a.click()` used by "Download all documents".
@@ -421,6 +421,8 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
   bool _readyFired = false;
   int _webViewInstanceKey = 0;
   BridgeReturn? _lastReturn;
+  bool _mainCanGoBack = false;
+  double _iosBackDragDx = 0;
 
   /// Android edge-to-edge: `MediaQuery.padding.bottom` is often 0 while the
   /// system nav bar still occupies `viewPadding.bottom`. Track that inset so
@@ -428,6 +430,22 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
   double _androidNavBarInset = 0;
 
   bool get _hasAndroidNavBar => _androidNavBarInset > 0.5;
+
+  /// When true, iOS Cupertino swipe / Android predictive back may pop the route.
+  /// When false, back must be handled by [_handleBack] (Android PopScope or
+  /// iOS edge gesture — Cupertino swipe is disabled entirely if canPop is false).
+  bool get _routeCanPop {
+    if (_bootstrapping || _launchUrl == null) return false;
+    if (_sessionEnded) return true;
+    if (_showOverlay) return false;
+    return !_mainCanGoBack;
+  }
+
+  Future<void> _refreshMainCanGoBack() async {
+    final can = _mainController != null && await _mainController!.canGoBack();
+    if (!mounted || can == _mainCanGoBack) return;
+    setState(() => _mainCanGoBack = can);
+  }
 
   UnmodifiableListView<UserScript> _userScripts({
     required bool stripAndroidWebSafeArea,
@@ -472,7 +490,9 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
         mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
         mediaPlaybackRequiresUserGesture: false,
         allowsInlineMediaPlayback: true,
-        allowsBackForwardNavigationGestures: true,
+        // Back is owned by PopScope / handleBack (iOS Cupertino swipe is
+        // disabled when canPop is false — keep WK swipe off to avoid fighting it).
+        allowsBackForwardNavigationGestures: false,
         useOnDownloadStart: true,
         // iOS: inspect response MIME so PDFs are downloaded, not opened in-WebView.
         useOnNavigationResponse: true,
@@ -579,6 +599,7 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
       _sessionEnded = false;
       _lastReturn = null;
       _readyFired = false;
+      _mainCanGoBack = false;
     });
 
     final configError = _validateProps();
@@ -1062,9 +1083,11 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
       _overlayUrl = null;
       _popupController = null;
     });
+    unawaited(_refreshMainCanGoBack());
   }
 
-  /// System / AppBar back: funding popup → Bridge history → leave host route.
+  /// System / AppBar / iOS edge-swipe back: funding popup → Bridge history →
+  /// leave host route.
   ///
   /// Returns `true` when this call popped the enclosing route (host should not
   /// also pop). Returns `false` when back was consumed inside Bridge.
@@ -1084,13 +1107,46 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
     // 2. Back one page inside the main Bridge WebView.
     if (_mainController != null && await _mainController!.canGoBack()) {
       await _mainController!.goBack();
+      await _refreshMainCanGoBack();
       return false;
     }
-    // 3. Nothing left — leave this screen. Use pop() (not maybePop): PopScope
-    //    has canPop: false so maybePop would never dismiss the host route.
+    // 3. Nothing left — leave this screen.
     if (!mounted) return false;
     Navigator.of(context).pop();
     return true;
+  }
+
+  /// iOS: Cupertino back-swipe is disabled while [PopScope.canPop] is false, so
+  /// add a left-edge drag that runs the same [_handleBack] path as Android.
+  Widget _wrapIosBackGesture(Widget child) {
+    final isIos = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    if (!isIos || _routeCanPop) return child;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 28,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragStart: (_) => _iosBackDragDx = 0,
+            onHorizontalDragUpdate: (details) {
+              _iosBackDragDx += details.delta.dx;
+            },
+            onHorizontalDragEnd: (details) {
+              final velocity = details.primaryVelocity ?? 0;
+              if (_iosBackDragDx > 56 || velocity > 300) {
+                unawaited(_handleBack());
+              }
+              _iosBackDragDx = 0;
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -1156,6 +1212,7 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
         if (s != null && isReturnUrl(s, widget.returnUrl)) {
           _maybeHandleReturn(s);
         }
+        unawaited(_refreshMainCanGoBack());
       },
       onPermissionRequest: (controller, request) =>
           _handlePermissionRequest(request),
@@ -1174,6 +1231,7 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
             );
           }
         } catch (_) {}
+        await _refreshMainCanGoBack();
         if (!_readyFired) {
           _readyFired = true;
           debugPrint('BridgeSDK: page ready url=$s');
@@ -1336,26 +1394,32 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
 
     // Hybrid InAppWebView often ignores Padding and paints under the system
     // nav bar. A sibling SizedBox below an Expanded WebView constrains it.
-    final Widget shell = PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        await _handleBack();
-      },
-      child: _bootstrapping || _launchUrl == null
-          ? const Center(child: CircularProgressIndicator())
-          : _sessionEnded
-              ? _buildSessionEnded()
-              : Stack(
-                  children: [
-                    Positioned.fill(
-                      child: _buildMainWebView(_launchUrl!),
-                    ),
-                    if (_showOverlay &&
-                        (_popupWindowId != null || _overlayUrl != null))
-                      _buildOverlay(),
-                  ],
-                ),
+    //
+    // canPop is dynamic: true only when Bridge has nothing left to consume
+    // (so iOS Cupertino swipe can leave). While false, Android still hits
+    // onPopInvoked; iOS needs [_wrapIosBackGesture].
+    final Widget shell = _wrapIosBackGesture(
+      PopScope(
+        canPop: _routeCanPop,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop) return;
+          await _handleBack();
+        },
+        child: _bootstrapping || _launchUrl == null
+            ? const Center(child: CircularProgressIndicator())
+            : _sessionEnded
+                ? _buildSessionEnded()
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: _buildMainWebView(_launchUrl!),
+                      ),
+                      if (_showOverlay &&
+                          (_popupWindowId != null || _overlayUrl != null))
+                        _buildOverlay(),
+                    ],
+                  ),
+      ),
     );
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
