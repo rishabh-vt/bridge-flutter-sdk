@@ -31,7 +31,7 @@ Or in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  bridge_flutter_sdk: ^2.1.7
+  bridge_flutter_sdk: ^2.1.8
 ```
 
 ```dart
@@ -160,8 +160,8 @@ BridgeSdk(
 
 - Custom-scheme or HTTPS `returnUrl` intercept (`reason` forwarded)
 - Funding `window.open` / user links → closable overlay WebView
-- Document **links** open for viewing; **Download all** / zip / `download` attr save to disk
-- PDFs WK can render are shown; MIME types it cannot show are downloaded
+- Document **links** (PDF/office/zip): always saved to disk on **iOS and Android** (avoids raw `%PDF` text in WebView)
+- **Download all** / `download` attr / mislabeled MIME / `Content-Disposition: attachment` → save to disk
 - Camera / mic via `permission_handler`
 - `<input type="file">` via InAppWebView
 - Strip `; wv` from Android user-agent (bank pages)

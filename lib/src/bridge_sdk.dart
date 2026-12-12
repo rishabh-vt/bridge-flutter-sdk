@@ -15,7 +15,7 @@ import 'services/launch_service.dart';
 import 'types/errors.dart';
 import 'types/types.dart';
 
-const String _sdkVersion = '2.1.7';
+const String _sdkVersion = '2.1.8';
 
 /// Capture blob: URLs and route ZIP / `download` attr clicks to Flutter.
 /// Handles programmatic `a.click()` used by "Download all documents".
@@ -28,12 +28,16 @@ const String _blobCaptureJs = r'''
   function isArchive(href, name) {
     return /\.zip(\?|#|$)/i.test(href || '') || /\.zip$/i.test(name || '');
   }
+  function isDocument(href, name) {
+    var re = /\.(pdf|docx?|xlsx?|csv|pptx?|zip)(\?|#|$)/i;
+    return re.test(href || '') || re.test(name || '');
+  }
   function shouldSave(a) {
     if (!a || !a.href) return false;
     var href = a.href;
     var name = a.getAttribute('download') || a.download || '';
-    // Explicit download / blob / zip → save. Plain PDF hrefs stay viewable.
-    return !!(name || href.indexOf('blob:') === 0 || isArchive(href, name));
+    // download attr / blob / pdf|office|zip → save (never load binary as text).
+    return !!(name || href.indexOf('blob:') === 0 || isDocument(href, name));
   }
   function remember(a) {
     try {
@@ -95,8 +99,9 @@ const String _downloadClickJs = r'''
 (function () {
   if (window.__bridgeDownloadClick) return;
   window.__bridgeDownloadClick = true;
-  function isArchive(href, name) {
-    return /\.zip(\?|#|$)/i.test(href || '') || /\.zip$/i.test(name || '');
+  function isDocument(href, name) {
+    var re = /\.(pdf|docx?|xlsx?|csv|pptx?|zip)(\?|#|$)/i;
+    return re.test(href || '') || re.test(name || '');
   }
   document.addEventListener('click', function (e) {
     try {
@@ -112,7 +117,7 @@ const String _downloadClickJs = r'''
         }
         return;
       }
-      if (!(name || href.indexOf('blob:') === 0 || isArchive(href, name))) return;
+      if (!(name || href.indexOf('blob:') === 0 || isDocument(href, name))) return;
       e.preventDefault();
       e.stopPropagation();
       if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
@@ -765,7 +770,9 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
   /// those into a fresh overlay breaks the session. Real popups still go through
   /// [onCreateWindow] (`window.open` / `target=_blank`).
   ///
-  /// Document links (PDF, etc.) may still open in the overlay for viewing.
+  /// Non-document user taps / blank targets open in the overlay.
+  /// PDF/office/zip never use the overlay — they are saved via
+  /// [shouldDownloadDocument] (avoids raw `%PDF` text on iOS + Android).
   bool _shouldOpenInOverlay(NavigationAction action) {
     if (action.isRedirect == true) return false;
 
@@ -775,14 +782,12 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
     if (method != 'GET') return false;
 
     final url = action.request.url?.toString() ?? '';
-    final isDocumentLink = shouldSaveDocument(url: url);
+    // Documents are downloaded in [_handleNavigation], not shown in overlay.
+    if (shouldSaveDocument(url: url)) return false;
 
-    // Android: only peel document links into the overlay. Everything else
-    // (including funding) continues in-place or via onCreateWindow.
+    // Android: only onCreateWindow popups use overlay; in-page stays put.
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      if (!isDocumentLink) return false;
-      return action.navigationType == NavigationType.LINK_ACTIVATED ||
-          action.hasGesture == true;
+      return false;
     }
 
     if (action.navigationType == NavigationType.LINK_ACTIVATED) return true;
@@ -797,6 +802,17 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
       return true;
     }
     return false;
+  }
+
+  TargetPlatform get _platform => defaultTargetPlatform;
+
+  bool _isAttachmentResponse(URLResponse? response) {
+    final headers = response?.headers;
+    if (headers == null || headers.isEmpty) return false;
+    final disposition = headers['content-disposition'] ??
+        headers['Content-Disposition'] ??
+        '';
+    return disposition.toLowerCase().contains('attachment');
   }
 
   Future<NavigationActionPolicy> _handleNavigation(
@@ -840,11 +856,11 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
       return NavigationActionPolicy.CANCEL;
     }
 
-    // Explicit downloads only (download attr / zip). PDF/doc links open instead.
+    // Zip / PDF / office → save on iOS and Android (never load binary as text).
     if (navigationAction.shouldPerformDownload == true ||
         ((uri.scheme == 'http' || uri.scheme == 'https') &&
-            shouldForceDownload(url: url))) {
-      debugPrint('BridgeSDK: forcing download url=$url');
+            shouldDownloadDocument(platform: _platform, url: url))) {
+      debugPrint('BridgeSDK: forcing download url=$url platform=$_platform');
       unawaited(_saveUrl(controller, url, fromOverlay: fromOverlay));
       return NavigationActionPolicy.CANCEL;
     }
@@ -854,7 +870,7 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
       return NavigationActionPolicy.CANCEL;
     }
 
-    // User-tapped links (including PDFs) → closable overlay for viewing.
+    // User-tapped non-document links → closable overlay (iOS).
     if (!fromOverlay &&
         (uri.scheme == 'http' || uri.scheme == 'https') &&
         _shouldOpenInOverlay(navigationAction)) {
@@ -935,10 +951,13 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
     final url = response?.url?.toString() ?? '';
     final suggested = response?.suggestedFilename;
 
-    final forceSave = shouldForceDownload(
+    final attachment = _isAttachmentResponse(response);
+    final forceSave = shouldDownloadDocument(
+      platform: _platform,
       url: url,
       mimeType: mime,
       suggestedFileName: suggested,
+      isAttachment: attachment,
     );
     // Match native guide: canShowMIMEType ? allow : download.
     final cannotShow = !navigationResponse.canShowMIMEType;
@@ -946,7 +965,8 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
     if (forceSave || cannotShow) {
       debugPrint(
         'BridgeSDK: navigationResponse → download mime=$mime '
-        'file=$suggested url=$url canShow=${navigationResponse.canShowMIMEType}',
+        'file=$suggested url=$url canShow=${navigationResponse.canShowMIMEType} '
+        'attachment=$attachment',
       );
       if (url.isNotEmpty) {
         unawaited(
@@ -1028,8 +1048,9 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
         unawaited(_openExternalApp(parsed));
         return false;
       }
-      // Zip / bulk download via window.open → save. PDFs open in overlay.
-      if (!isIgnorableNavigationScheme(url) && shouldForceDownload(url: url)) {
+      // Zip / PDF via window.open → save on iOS + Android.
+      if (!isIgnorableNavigationScheme(url) &&
+          shouldDownloadDocument(platform: _platform, url: url)) {
         final controller = _mainController;
         if (controller != null) {
           unawaited(_saveUrl(controller, url, fromOverlay: false));
@@ -1059,8 +1080,8 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
       return;
     }
 
-    // Zip / bulk package → save. PDF/doc links open in the overlay viewer.
-    if (shouldForceDownload(url: url)) {
+    // Zip / PDF → save on iOS + Android (never open binary in overlay).
+    if (shouldDownloadDocument(platform: _platform, url: url)) {
       final controller = _mainController;
       if (controller != null) {
         unawaited(_saveUrl(controller, url, fromOverlay: false));
@@ -1295,7 +1316,7 @@ class _BridgeSdkState extends State<BridgeSdk> implements BridgeSdkController {
         _registerDownloadHandler(controller);
         await _prepareController(controller);
         if (windowId == null && overlayUrl != null) {
-          if (shouldForceDownload(url: overlayUrl)) {
+          if (shouldDownloadDocument(platform: _platform, url: overlayUrl)) {
             await _saveUrl(controller, overlayUrl, fromOverlay: true);
             return;
           }

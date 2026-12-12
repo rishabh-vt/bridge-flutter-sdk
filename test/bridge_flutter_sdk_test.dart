@@ -268,6 +268,70 @@ void main() {
       );
     });
 
+    test('shouldDownloadDocument saves PDFs on Android and iOS', () {
+      expect(
+        shouldDownloadDocument(
+          platform: TargetPlatform.android,
+          url: 'https://x.com/a.pdf',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldDownloadDocument(
+          platform: TargetPlatform.iOS,
+          url: 'https://x.com/a.pdf',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldDownloadDocument(
+          platform: TargetPlatform.iOS,
+          url: 'https://x.com/download',
+          mimeType: 'application/pdf',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldDownloadDocument(
+          platform: TargetPlatform.android,
+          url: 'https://x.com/report.docx',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldDownloadDocument(
+          platform: TargetPlatform.iOS,
+          url: 'https://x.com/all.zip',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldDownloadDocument(
+          platform: TargetPlatform.iOS,
+          url: 'https://x.com/app',
+          mimeType: 'text/html',
+        ),
+        isFalse,
+      );
+    });
+
+    test('isMislabeledDocument detects text MIME on PDF URLs', () {
+      expect(
+        isMislabeledDocument(
+          url: 'https://x.com/a.pdf',
+          mimeType: 'text/plain',
+        ),
+        isTrue,
+      );
+      expect(
+        isMislabeledDocument(
+          url: 'https://x.com/a.pdf',
+          mimeType: 'application/pdf',
+        ),
+        isFalse,
+      );
+    });
+
     test('shouldForceDownload only for archives, not viewable PDFs', () {
       expect(shouldForceDownload(url: 'https://x.com/a.pdf'), isFalse);
       expect(shouldForceDownload(url: 'https://x.com/all.zip'), isTrue);

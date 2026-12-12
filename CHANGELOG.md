@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.8
+
+- Fix documents showing as raw `%PDF` text on **iOS and Android**: PDF/office/zip navigations are always saved to disk instead of loaded in the WebView (covers mislabeled MIME and `Content-Disposition: attachment`).
+
 ## 2.1.7
 
 - iOS back: dynamic `PopScope.canPop` so Cupertino swipe can leave when Bridge history is empty; left-edge drag runs `handleBack` while an overlay/history exists (Cupertino swipe is disabled when `canPop` is false).

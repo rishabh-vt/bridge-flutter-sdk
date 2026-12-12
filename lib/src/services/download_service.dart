@@ -96,7 +96,7 @@ bool isArchiveMime(String? mimeType) {
 }
 
 /// Archives / bulk packages must be saved (e.g. "Download all documents").
-/// Individual PDF/doc links should open for viewing instead.
+/// Individual PDF/doc links should open for viewing instead (iOS only).
 bool shouldForceDownload({
   String? url,
   String? mimeType,
@@ -111,6 +111,43 @@ bool shouldForceDownload({
   } catch (_) {
     return false;
   }
+}
+
+/// True when a document URL was served as text/opaque bytes — loading that in
+/// a WebView shows raw `%PDF-1.7…` garbage instead of a viewer.
+bool isMislabeledDocument({String? url, String? mimeType}) {
+  if (!shouldSaveDocument(url: url)) return false;
+  if (mimeType == null || mimeType.isEmpty) return false;
+  final mime = mimeType.split(';').first.trim().toLowerCase();
+  return mime.startsWith('text/') ||
+      mime == 'application/octet-stream' ||
+      mime == 'application/x-www-form-urlencoded';
+}
+
+/// Whether this document should be saved to disk instead of loaded in-WebView.
+///
+/// Both platforms save PDF/office/zip rather than navigating to the file:
+/// - Android Chrome WebView has no PDF renderer and paints `%PDF` as text.
+/// - iOS WKWebView can mis-render mislabeled/attachment PDFs the same way.
+bool shouldDownloadDocument({
+  required TargetPlatform platform,
+  String? url,
+  String? mimeType,
+  String? suggestedFileName,
+  bool isAttachment = false,
+}) {
+  if (shouldForceDownload(
+    url: url,
+    mimeType: mimeType,
+    suggestedFileName: suggestedFileName,
+  )) {
+    return true;
+  }
+  final isDoc = shouldSaveDocument(url: url, mimeType: mimeType) ||
+      shouldSaveDocument(url: url);
+  if (!isDoc) return false;
+  // Always persist documents — never load binary into the WebView.
+  return true;
 }
 
 String sanitizeFileName(String name) =>
